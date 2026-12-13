@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the article below."
+title: "Anatomical confounding of periventricular diffusion indices across ethnoracial groups"
+authors:
+  - family-names: Zhang
+    given-names: Gong
+  - family-names: Wang
+    given-names: Lijuan
+  - family-names: Guo
+    given-names: Yuhao
+  - family-names: Ding
+    given-names: Wencai
+    orcid: "https://orcid.org/0000-0002-7800-500X"
+license: MIT
+keywords:
+  - Alzheimer's disease
+  - diffusion tensor imaging
+  - DTI-ALPS
+  - periventricular diffusivity
+  - health disparities
+  - normative modeling
+  - crossing fibers
+repository-code: "https://github.com/dingneurology/PVeD-ALPS-ethnoracial-calibration"

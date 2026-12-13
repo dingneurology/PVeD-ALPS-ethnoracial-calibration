@@ -1,0 +1,9 @@
+# Python >= 3.11 dependencies for 3D glass-brain tract rendering and TIFF export
+numpy
+pandas
+scipy
+matplotlib
+nibabel
+scikit-image
+pyvista
+pillow

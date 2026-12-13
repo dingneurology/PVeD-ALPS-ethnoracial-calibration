@@ -1,0 +1,30 @@
+# Restricted participant-level HABS-HD and ADNI data: NEVER commit
+data/
+*.rds
+*.RData
+*.rda
+*.bed
+*.bim
+*.fam
+*.nii
+*.nii.gz
+*.csv
+*.tsv
+*.xlsx
+*.xls
+
+# Generated figures, logs, and temporary files
+*.tif
+*.tiff
+*.png
+*.pdf
+*.log
+run_logs/
+.DS_Store
+.Rhistory
+.Rproj.user/
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+~$*
+*.tmp
