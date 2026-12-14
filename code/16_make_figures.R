@@ -547,123 +547,177 @@ p5a <- ggplot() +
     subtitle = sprintf("Zero of 34 bilateral cortical group × SUVR interactions survive BH-FDR (minimum q = %s; Black n = 110)", sub("^0", "", sprintf("%.2f", min(e11$q_int, na.rm = TRUE))))
   )
 
-# Panel B: Two-Cohort Kaplan-Meier Cumulative Incidence Survival Curves + 2-Year Number-at-Risk (%) Table (420 events)
-km_times <- c(0, 2, 4, 6)
-prep_km_cohort <- function(df, coh_name, max_t = 6.0, require_vendor = FALSE) {
+# Panel B: Two-Cohort Kaplan-Meier Cumulative Survival Curves by Tertiles (Alzheimers Dement clinical KM style)
+km_times <- c(0, 2, 4, 6, 8)
+YU_COLS <- c("High" = "#D95F43", "Medium" = "#C6922B", "Low" = "#1D78B4")
+
+make_step_ribbon <- function(df) {
+  df %>%
+    arrange(time) %>%
+    group_by(cohort, tertile) %>%
+    reframe({
+      n <- n()
+      if (n <= 1) {
+        tibble(time = time, lo = lo, hi = hi)
+      } else {
+        tibble(
+          time = c(time[1], rep(time[-1], each = 2)),
+          lo   = c(rep(lo[-n], each = 2), lo[n]),
+          hi   = c(rep(hi[-n], each = 2), hi[n])
+        )
+      }
+    })
+}
+
+build_yu_km_panel <- function(df, coh_title, hr_line1, hr_expr2, max_t = 8.0, require_vendor = FALSE, show_y = TRUE, panel_tag = NULL) {
   d <- df %>%
     filter(dx %in% c("CN", "MCI"), !is.na(time), time > 0, !is.na(event), !is.na(norm_GroupCU_ALPS))
   if (require_vendor) d <- d %>% filter(!is.na(vendor))
+  qs <- quantile(d$norm_GroupCU_ALPS, probs = c(1/3, 2/3), na.rm = TRUE)
   d <- d %>%
     mutate(
-      stratum = ifelse(norm_GroupCU_ALPS < quantile(norm_GroupCU_ALPS, 0.25, na.rm = TRUE),
-                       "Lowest quartile (Q1)", "Upper 3 quartiles (Q2–Q4)")
+      tertile = factor(case_when(
+        norm_GroupCU_ALPS >= qs[2] ~ "High",
+        norm_GroupCU_ALPS >= qs[1] ~ "Medium",
+        TRUE ~ "Low"
+      ), levels = c("High", "Medium", "Low"))
     )
-  sf <- survfit(Surv(time, event) ~ stratum, data = d)
-  sm <- summary(sf)
-  curve_raw <- data.frame(
-    cohort  = coh_name,
-    time    = sm$time,
-    cum_inc = 100 * (1 - sm$surv),
-    lo      = 100 * (1 - sm$upper),
-    hi      = 100 * (1 - sm$lower),
-    stratum = sub("^stratum=", "", as.character(sm$strata)),
+  sf <- survfit(Surv(time, event) ~ tertile, data = d)
+  sm <- summary(sf, censored = TRUE)
+  raw_df <- data.frame(
+    cohort   = coh_title,
+    time     = sm$time,
+    surv     = sm$surv,
+    lo       = sm$lower,
+    hi       = sm$upper,
+    n_censor = sm$n.censor,
+    tertile  = factor(sub("^tertile=", "", as.character(sm$strata)), levels = c("High", "Medium", "Low")),
     stringsAsFactors = FALSE
   ) %>% filter(time <= max_t)
-  strata_lvls <- unique(curve_raw$stratum)
-  t0_rows <- data.frame(cohort = coh_name, time = 0, cum_inc = 0, lo = 0, hi = 0, stratum = strata_lvls, stringsAsFactors = FALSE)
-  tend_rows <- curve_raw %>%
-    group_by(cohort, stratum) %>%
+
+  lvls <- factor(c("High", "Medium", "Low"), levels = c("High", "Medium", "Low"))
+  t0_df <- data.frame(cohort = coh_title, time = 0, surv = 1, lo = 1, hi = 1, n_censor = 0, tertile = lvls, stringsAsFactors = FALSE)
+  tend_df <- raw_df %>%
+    group_by(cohort, tertile) %>%
     slice_tail(n = 1) %>%
-    mutate(time = max_t) %>%
+    mutate(time = max_t, n_censor = 0) %>%
     ungroup()
-  curve_df <- bind_rows(t0_rows, curve_raw, tend_rows) %>% arrange(stratum, time)
+  curve_df <- bind_rows(t0_df, raw_df, tend_df) %>% arrange(tertile, time)
+  ribbon_df <- make_step_ribbon(curve_df)
+  censor_df <- raw_df %>% filter(n_censor > 0)
 
   sm_r <- summary(sf, times = km_times, extend = TRUE)
   risk_df <- data.frame(
-    cohort  = coh_name,
     time    = sm_r$time,
     n_risk  = sm_r$n.risk,
-    stratum = sub("^stratum=", "", as.character(sm_r$strata)),
+    tertile = factor(sub("^tertile=", "", as.character(sm_r$strata)), levels = c("Low", "Medium", "High")),
     stringsAsFactors = FALSE
   ) %>%
-    group_by(cohort, stratum) %>%
+    group_by(tertile) %>%
     mutate(
       n0  = n_risk[time == 0][1],
       pct = round(100 * n_risk / n0),
-      lbl = sprintf("%d\n(%d%%)", n_risk, pct)
+      lbl = sprintf("%d (%d)", n_risk, pct)
     ) %>%
     ungroup()
-  list(curve = curve_df, risk = risk_df)
+
+  leg_df <- data.frame(
+    tertile = factor(c("High", "Medium", "Low"), levels = c("High", "Medium", "Low")),
+    y       = c(0.310, 0.258, 0.206)
+  )
+
+  p_surv <- ggplot() +
+    geom_ribbon(data = ribbon_df, aes(x = time, ymin = lo, ymax = hi, fill = tertile), alpha = 0.22, color = NA) +
+    geom_step(data = curve_df, aes(x = time, y = surv, color = tertile), linewidth = 0.85) +
+    geom_point(data = censor_df, aes(x = time, y = surv, color = tertile), shape = 3, size = 1.20, stroke = 0.45) +
+    annotate("text", x = -0.65, y = 0.366, label = "Baseline Group-CU DTI-ALPS tertiles",
+             hjust = 0, size = 2.45, fontface = "bold", color = "#0F172A") +
+    geom_segment(data = leg_df, aes(x = -0.62, xend = 0.18, y = y, yend = y, color = tertile), linewidth = 0.90) +
+    geom_point(data = leg_df, aes(x = -0.22, y = y, color = tertile), shape = 3, size = 1.45, stroke = 0.55) +
+    geom_text(data = leg_df, aes(x = 0.38, y = y, label = as.character(tertile)), hjust = 0, size = 2.45, color = "#0F172A") +
+    annotate("text", x = -0.65, y = 0.120, label = hr_line1, hjust = 0, size = 2.45, fontface = "bold", color = "#0F172A") +
+    annotate("text", x = -0.65, y = 0.056, label = hr_expr2, hjust = 0, size = 2.38, parse = TRUE, color = "#0F172A") +
+    scale_x_continuous(breaks = km_times, limits = c(-1.25, 8.95), expand = c(0, 0)) +
+    scale_y_continuous(breaks = c(0.00, 0.25, 0.50, 0.75, 1.00),
+                       labels = c("0.00", "0.25", "0.50", "0.75", "1.00"),
+                       limits = c(0.00, 1.03), expand = c(0.01, 0)) +
+    scale_color_manual(values = YU_COLS) +
+    scale_fill_manual(values  = YU_COLS) +
+    labs(
+      tag   = panel_tag,
+      title = coh_title,
+      x     = "Follow-up time (years)",
+      y     = if (show_y) "Cumulative survival" else NULL
+    ) +
+    theme_classic(base_size = 9.5) +
+    theme(
+      legend.position = "none",
+      plot.title      = element_text(face = "bold", size = 9.5, color = "#0F172A", hjust = 0.5, margin = margin(t = 0, b = 4)),
+      plot.tag        = element_text(face = "bold", size = 13, color = "#0F172A"),
+      axis.title.x    = element_text(size = 8.4, color = "#0F172A", margin = margin(t = 2, b = 1)),
+      axis.title.y    = element_text(size = 9.2, color = "#0F172A"),
+      axis.text       = element_text(size = 8.0, color = "#0F172A"),
+      axis.line       = element_line(color = "#0F172A", linewidth = 0.50),
+      axis.ticks      = element_line(color = "#0F172A", linewidth = 0.45),
+      plot.margin     = margin(2, 8, 2, if (show_y) 6 else 4)
+    )
+
+  p_risk <- ggplot(risk_df, aes(x = time, y = tertile, label = lbl)) +
+    geom_text(size = 2.15, color = "#0F172A") +
+    scale_x_continuous(breaks = km_times, limits = c(-1.25, 8.95), expand = c(0, 0)) +
+    scale_y_discrete(limits = c("Low", "Medium", "High")) +
+    labs(title = "Number at risk (%)", x = "Follow-up time (years)", y = NULL) +
+    theme_classic(base_size = 9.5) +
+    theme(
+      plot.title   = element_text(size = 8.6, face = "plain", color = "#0F172A", hjust = 0, margin = margin(t = 2, b = 3)),
+      axis.title.x = element_text(size = 8.4, color = "#0F172A", margin = margin(t = 2)),
+      axis.text.x  = element_text(size = 8.0, color = "#0F172A"),
+      axis.text.y  = element_text(size = 8.0, face = "plain", color = c("#1D78B4", "#C6922B", "#D95F43"), margin = margin(r = 3)),
+      axis.line    = element_line(color = "#0F172A", linewidth = 0.50),
+      axis.ticks   = element_line(color = "#0F172A", linewidth = 0.45),
+      plot.margin  = margin(1, 8, 4, if (show_y) 6 else 4)
+    )
+
+  p_surv / p_risk + plot_layout(heights = c(1.0, 0.34))
 }
 
-km_h <- prep_km_cohort(Hc, "HABS-HD (n = 2021; 289 events)", max_t = 6.0, require_vendor = FALSE)
-km_a <- prep_km_cohort(Ac, "ADNI (n = 787; 131 events)",     max_t = 6.0, require_vendor = TRUE)
-
-coh_lvls <- c("HABS-HD (n = 2021; 289 events)", "ADNI (n = 787; 131 events)")
-str_lvls <- c("Lowest quartile (Q1)", "Upper 3 quartiles (Q2–Q4)")
-
-km_df <- bind_rows(km_h$curve, km_a$curve) %>%
-  mutate(cohort = factor(cohort, levels = coh_lvls), stratum = factor(stratum, levels = str_lvls))
-risk_df <- bind_rows(km_h$risk, km_a$risk) %>%
-  mutate(
-    cohort = factor(cohort, levels = coh_lvls),
-    stratum = factor(stratum, levels = str_lvls),
-    y_row = ifelse(stratum == str_lvls[1], 2.05, 0.95)
-  )
-
-ann_km <- data.frame(
-  cohort = factor(coh_lvls, levels = coh_lvls),
-  x = c(0.05, 0.05), y1 = c(43.2, 43.2), y2 = c(38.6, 38.6),
-  lbl1 = c("Adj. HR = 1.26 per \u22121 SD", "Adj. HR = 1.27 per \u22121 SD"),
-  lbl2 = c("bold('P = 6.5 \u00d7 10'^{-5}*' (+'*bolditalic('APOE')*': HR 1.25)')",
-           "bold('P = .0082 (+'*bolditalic('APOE')*': HR 1.26)')")
+p5b_habs <- build_yu_km_panel(
+  Hc,
+  coh_title      = "HABS-HD (n = 2021; 289 events)",
+  hr_line1       = "HR (95% CI) = 1.26 (1.12–1.40)",
+  hr_expr2       = "italic('P')*' = 6.5 \u00d7 10'^{-5}*' (+'*italic('APOE')*': HR 1.25)'",
+  max_t          = 8.0,
+  require_vendor = FALSE,
+  show_y         = TRUE,
+  panel_tag      = NULL
 )
 
-p5b_km <- ggplot(km_df, aes(x = time, y = cum_inc, color = stratum, fill = stratum)) +
-  geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.16, color = NA) +
-  geom_step(linewidth = 1.05) +
-  geom_text(data = ann_km, aes(x = x, y = y1, label = lbl1), inherit.aes = FALSE,
-            hjust = 0, size = 2.55, fontface = "bold", color = "#0F172A") +
-  geom_text(data = ann_km, aes(x = x, y = y2, label = lbl2), inherit.aes = FALSE, parse = TRUE,
-            hjust = 0, size = 2.55, color = "#0F172A") +
-  facet_wrap(~ cohort) +
-  scale_x_continuous(breaks = km_times, limits = c(-0.55, 6.55), expand = c(0, 0)) +
-  scale_color_manual(values = c("Lowest quartile (Q1)" = COL_B, "Upper 3 quartiles (Q2–Q4)" = COL_W)) +
-  scale_fill_manual(values  = c("Lowest quartile (Q1)" = COL_B, "Upper 3 quartiles (Q2–Q4)" = COL_W)) +
-  coord_cartesian(ylim = c(0, 46.5)) +
+p5b_adni <- build_yu_km_panel(
+  Ac,
+  coh_title      = "ADNI (n = 787; 131 events)",
+  hr_line1       = "HR (95% CI) = 1.27 (1.06–1.51)",
+  hr_expr2       = "italic('P')*' = .0082 (+'*italic('APOE')*': HR 1.26)'",
+  max_t          = 8.0,
+  require_vendor = TRUE,
+  show_y         = FALSE,
+  panel_tag      = NULL
+)
+
+p5b_hdr <- ggplot() +
+  theme_void() +
   labs(
-    tag = "B",
-    x = "Follow-up time (years)", y = "Cumulative clinical progression (%)",
-    title = "Incident CU→MCI / MCI→dementia progression (420 events)",
-    subtitle = "Group-CU DTI-ALPS: pooled HR = 1.26 (1.15, 1.38), P = 1.7 × 10⁻⁶, Phet = .94"
+    tag      = "B",
+    title    = "Incident CU→MCI / MCI→dementia survival (420 events)",
+    subtitle = "Multivariable continuous Cox per −1 SD Group-CU DTI-ALPS: pooled HR = 1.26 (1.15–1.38), P = 1.7 × 10⁻⁶, Phet = .94"
   ) +
-  th_ad +
   theme(
-    legend.position = "top",
-    legend.margin = margin(t = -2, b = -2),
-    legend.box.margin = margin(b = 2),
-    panel.spacing = unit(1.25, "lines"),
-    axis.title.x = element_text(size = 8.8, margin = margin(t = 2, b = 1)),
-    plot.margin = margin(6, 10, 1, 8)
+    plot.tag      = element_text(face = "bold", size = 13, color = "#0F172A"),
+    plot.title    = element_text(face = "bold", size = 10.5, color = "#0F172A", margin = margin(t = 2, b = 2)),
+    plot.subtitle = element_text(size = 8.4, color = "#475569", margin = margin(b = 0)),
+    plot.margin   = margin(4, 6, -6, 6)
   )
 
-p5b_risk <- ggplot(risk_df, aes(x = time, y = y_row, label = lbl, color = stratum)) +
-  geom_hline(yintercept = 2.68, color = "#CBD5E1", linewidth = 0.45) +
-  geom_text(size = 2.45, fontface = "bold", lineheight = 0.92, show.legend = FALSE) +
-  facet_wrap(~ cohort) +
-  scale_x_continuous(breaks = km_times, limits = c(-0.55, 6.55), expand = c(0, 0)) +
-  scale_y_continuous(breaks = c(0.95, 2.05), labels = c("Q2–Q4", "Q1 (low)"), limits = c(0.32, 2.75)) +
-  scale_color_manual(values = c("Lowest quartile (Q1)" = COL_B, "Upper 3 quartiles (Q2–Q4)" = COL_W)) +
-  labs(x = NULL, y = NULL, subtitle = "Number at risk (%)") +
-  theme_void(base_size = 9) +
-  theme(
-    plot.subtitle = element_text(face = "bold", size = 8.3, color = "#0F172A", hjust = 0, margin = margin(t = 1, b = 2)),
-    strip.text = element_blank(),
-    strip.background = element_blank(),
-    axis.text.y = element_text(size = 8.0, face = "bold", color = c(COL_W, COL_B), hjust = 1, margin = margin(r = 5)),
-    panel.spacing = unit(1.25, "lines"),
-    plot.margin = margin(0, 10, 4, 8)
-  )
+p5b_block <- p5b_hdr / (p5b_habs | p5b_adni) + plot_layout(heights = c(0.005, 1.0))
 
 # Panel C: Paired Biological & Prognostic Validity Comparison (Standard vs Group-CU across Cox & Plasma)
 s2d <- read.csv(file.path(r3, "V2_S2D_longitudinal_prognosis.csv"), stringsAsFactors = FALSE) %>%
@@ -708,9 +762,8 @@ p5c <- ggplot(s2d, aes(x = eff, y = ep_lbl, color = strat)) +
   ) +
   th_ad
 
-p5b_block <- (p5b_km / p5b_risk) + plot_layout(heights = c(1.0, 0.34))
-fig5 <- wrap_elements(full = p5a) / (p5b_block | p5c) + plot_layout(heights = c(0.92, 1.18))
-save_fig(fig5, "Figure_5", 12.8, 10.4)
+fig5 <- wrap_elements(full = p5a) / ((p5b_block | p5c) + plot_layout(widths = c(1.32, 0.90))) + plot_layout(heights = c(0.90, 1.24))
+save_fig(fig5, "Figure_5", 13.6, 10.6)
 
 # ==============================================================================
 # FIGURE 6: Stratification bias (10th-percentile bars) + Risk-Diff & Case-Mix + Dual 5%–25% Sensitivity Curves
