@@ -542,21 +542,25 @@ p5a <- ggplot() +
     plot.margin = margin(6, 8, 6, 8)
   ) +
   labs(
+    tag = "A",
     title = "Conserved cortical amyloid and tau PET associations across White and Black adults (ADNI, 68 Desikan–Killiany parcels)",
-    subtitle = sprintf("Zero of 68 regional group × SUVR interactions survive BH-FDR (minimum q = %s; Black n = 110)", sub("^0", "", sprintf("%.2f", min(e11$q_int, na.rm = TRUE))))
+    subtitle = sprintf("Zero of 34 bilateral cortical group × SUVR interactions survive BH-FDR (minimum q = %s; Black n = 110)", sub("^0", "", sprintf("%.2f", min(e11$q_int, na.rm = TRUE))))
   )
 
-# Panel B: NEW! Two-Cohort Kaplan-Meier Cumulative Incidence Survival Curves (Baseline CU/MCI, 420 events!)
-make_km_df <- function(df, coh_name, max_t) {
+# Panel B: Two-Cohort Kaplan-Meier Cumulative Incidence Survival Curves + 2-Year Number-at-Risk (%) Table (420 events)
+km_times <- c(0, 2, 4, 6)
+prep_km_cohort <- function(df, coh_name, max_t = 6.0, require_vendor = FALSE) {
   d <- df %>%
-    filter(dx %in% c("CN", "MCI"), !is.na(time), time > 0, !is.na(event), !is.na(norm_GroupCU_ALPS)) %>%
+    filter(dx %in% c("CN", "MCI"), !is.na(time), time > 0, !is.na(event), !is.na(norm_GroupCU_ALPS))
+  if (require_vendor) d <- d %>% filter(!is.na(vendor))
+  d <- d %>%
     mutate(
       stratum = ifelse(norm_GroupCU_ALPS < quantile(norm_GroupCU_ALPS, 0.25, na.rm = TRUE),
-                       "Lowest quartile (Group-CU DTI-ALPS)", "Upper 3 quartiles (Group-CU DTI-ALPS)")
+                       "Lowest quartile (Q1)", "Upper 3 quartiles (Q2–Q4)")
     )
   sf <- survfit(Surv(time, event) ~ stratum, data = d)
   sm <- summary(sf)
-  data.frame(
+  curve_raw <- data.frame(
     cohort  = coh_name,
     time    = sm$time,
     cum_inc = 100 * (1 - sm$surv),
@@ -565,42 +569,101 @@ make_km_df <- function(df, coh_name, max_t) {
     stratum = sub("^stratum=", "", as.character(sm$strata)),
     stringsAsFactors = FALSE
   ) %>% filter(time <= max_t)
+  strata_lvls <- unique(curve_raw$stratum)
+  t0_rows <- data.frame(cohort = coh_name, time = 0, cum_inc = 0, lo = 0, hi = 0, stratum = strata_lvls, stringsAsFactors = FALSE)
+  tend_rows <- curve_raw %>%
+    group_by(cohort, stratum) %>%
+    slice_tail(n = 1) %>%
+    mutate(time = max_t) %>%
+    ungroup()
+  curve_df <- bind_rows(t0_rows, curve_raw, tend_rows) %>% arrange(stratum, time)
+
+  sm_r <- summary(sf, times = km_times, extend = TRUE)
+  risk_df <- data.frame(
+    cohort  = coh_name,
+    time    = sm_r$time,
+    n_risk  = sm_r$n.risk,
+    stratum = sub("^stratum=", "", as.character(sm_r$strata)),
+    stringsAsFactors = FALSE
+  ) %>%
+    group_by(cohort, stratum) %>%
+    mutate(
+      n0  = n_risk[time == 0][1],
+      pct = round(100 * n_risk / n0),
+      lbl = sprintf("%d\n(%d%%)", n_risk, pct)
+    ) %>%
+    ungroup()
+  list(curve = curve_df, risk = risk_df)
 }
-km_df <- bind_rows(
-  make_km_df(Hc, "HABS-HD (n = 2021; 289 events)", 5.5),
-  make_km_df(Ac, "ADNI (n = 787; 131 events)", 7.5)
-) %>%
+
+km_h <- prep_km_cohort(Hc, "HABS-HD (n = 2021; 289 events)", max_t = 6.0, require_vendor = FALSE)
+km_a <- prep_km_cohort(Ac, "ADNI (n = 787; 131 events)",     max_t = 6.0, require_vendor = TRUE)
+
+coh_lvls <- c("HABS-HD (n = 2021; 289 events)", "ADNI (n = 787; 131 events)")
+str_lvls <- c("Lowest quartile (Q1)", "Upper 3 quartiles (Q2–Q4)")
+
+km_df <- bind_rows(km_h$curve, km_a$curve) %>%
+  mutate(cohort = factor(cohort, levels = coh_lvls), stratum = factor(stratum, levels = str_lvls))
+risk_df <- bind_rows(km_h$risk, km_a$risk) %>%
   mutate(
-    cohort  = factor(cohort, levels = c("HABS-HD (n = 2021; 289 events)", "ADNI (n = 787; 131 events)")),
-    stratum = factor(stratum, levels = c("Lowest quartile (Group-CU DTI-ALPS)", "Upper 3 quartiles (Group-CU DTI-ALPS)"))
+    cohort = factor(cohort, levels = coh_lvls),
+    stratum = factor(stratum, levels = str_lvls),
+    y_row = ifelse(stratum == str_lvls[1], 2.05, 0.95)
   )
 
 ann_km <- data.frame(
-  cohort = factor(c("HABS-HD (n = 2021; 289 events)", "ADNI (n = 787; 131 events)"),
-                  levels = c("HABS-HD (n = 2021; 289 events)", "ADNI (n = 787; 131 events)")),
-  x = c(0.15, 0.2), y1 = c(41.8, 41.8), y2 = c(37.6, 37.6),
+  cohort = factor(coh_lvls, levels = coh_lvls),
+  x = c(0.05, 0.05), y1 = c(43.2, 43.2), y2 = c(38.6, 38.6),
   lbl1 = c("Adj. HR = 1.26 per \u22121 SD", "Adj. HR = 1.27 per \u22121 SD"),
   lbl2 = c("bold('P = 6.5 \u00d7 10'^{-5}*' (+'*bolditalic('APOE')*': HR 1.25)')",
            "bold('P = .0082 (+'*bolditalic('APOE')*': HR 1.26)')")
 )
 
-p5b <- ggplot(km_df, aes(x = time, y = cum_inc, color = stratum, fill = stratum)) +
+p5b_km <- ggplot(km_df, aes(x = time, y = cum_inc, color = stratum, fill = stratum)) +
   geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.16, color = NA) +
   geom_step(linewidth = 1.05) +
   geom_text(data = ann_km, aes(x = x, y = y1, label = lbl1), inherit.aes = FALSE,
-            hjust = 0, size = 2.65, fontface = "bold", color = "#0F172A") +
+            hjust = 0, size = 2.55, fontface = "bold", color = "#0F172A") +
   geom_text(data = ann_km, aes(x = x, y = y2, label = lbl2), inherit.aes = FALSE, parse = TRUE,
-            hjust = 0, size = 2.65, color = "#0F172A") +
-  facet_wrap(~ cohort, scales = "free_x") +
-  scale_color_manual(values = c("Lowest quartile (Group-CU DTI-ALPS)" = COL_B, "Upper 3 quartiles (Group-CU DTI-ALPS)" = COL_W)) +
-  scale_fill_manual(values  = c("Lowest quartile (Group-CU DTI-ALPS)" = COL_B, "Upper 3 quartiles (Group-CU DTI-ALPS)" = COL_W)) +
-  coord_cartesian(ylim = c(0, 46)) +
+            hjust = 0, size = 2.55, color = "#0F172A") +
+  facet_wrap(~ cohort) +
+  scale_x_continuous(breaks = km_times, limits = c(-0.55, 6.55), expand = c(0, 0)) +
+  scale_color_manual(values = c("Lowest quartile (Q1)" = COL_B, "Upper 3 quartiles (Q2–Q4)" = COL_W)) +
+  scale_fill_manual(values  = c("Lowest quartile (Q1)" = COL_B, "Upper 3 quartiles (Q2–Q4)" = COL_W)) +
+  coord_cartesian(ylim = c(0, 46.5)) +
   labs(
+    tag = "B",
     x = "Follow-up time (years)", y = "Cumulative clinical progression (%)",
     title = "Incident CU→MCI / MCI→dementia progression (420 events)",
-    subtitle = "Pooled Group-CU DTI-ALPS: HR = 1.26 (1.15, 1.38), P = 1.7 × 10⁻⁶, Phet = .94"
+    subtitle = "Group-CU DTI-ALPS: pooled HR = 1.26 (1.15, 1.38), P = 1.7 × 10⁻⁶, Phet = .94"
   ) +
-  th_ad
+  th_ad +
+  theme(
+    legend.position = "top",
+    legend.margin = margin(t = -2, b = -2),
+    legend.box.margin = margin(b = 2),
+    panel.spacing = unit(1.25, "lines"),
+    axis.title.x = element_text(size = 8.8, margin = margin(t = 2, b = 1)),
+    plot.margin = margin(6, 10, 1, 8)
+  )
+
+p5b_risk <- ggplot(risk_df, aes(x = time, y = y_row, label = lbl, color = stratum)) +
+  geom_hline(yintercept = 2.68, color = "#CBD5E1", linewidth = 0.45) +
+  geom_text(size = 2.45, fontface = "bold", lineheight = 0.92, show.legend = FALSE) +
+  facet_wrap(~ cohort) +
+  scale_x_continuous(breaks = km_times, limits = c(-0.55, 6.55), expand = c(0, 0)) +
+  scale_y_continuous(breaks = c(0.95, 2.05), labels = c("Q2–Q4", "Q1 (low)"), limits = c(0.32, 2.75)) +
+  scale_color_manual(values = c("Lowest quartile (Q1)" = COL_B, "Upper 3 quartiles (Q2–Q4)" = COL_W)) +
+  labs(x = NULL, y = NULL, subtitle = "Number at risk (%)") +
+  theme_void(base_size = 9) +
+  theme(
+    plot.subtitle = element_text(face = "bold", size = 8.3, color = "#0F172A", hjust = 0, margin = margin(t = 1, b = 2)),
+    strip.text = element_blank(),
+    strip.background = element_blank(),
+    axis.text.y = element_text(size = 8.0, face = "bold", color = c(COL_W, COL_B), hjust = 1, margin = margin(r = 5)),
+    panel.spacing = unit(1.25, "lines"),
+    plot.margin = margin(0, 10, 4, 8)
+  )
 
 # Panel C: Paired Biological & Prognostic Validity Comparison (Standard vs Group-CU across Cox & Plasma)
 s2d <- read.csv(file.path(r3, "V2_S2D_longitudinal_prognosis.csv"), stringsAsFactors = FALSE) %>%
@@ -638,14 +701,16 @@ p5c <- ggplot(s2d, aes(x = eff, y = ep_lbl, color = strat)) +
   facet_wrap(~ metric) +
   scale_color_manual(values = c("Standard (uncalibrated)" = COL_N, "Group-CU calibrated" = COL_T)) +
   labs(
+    tag = "C",
     x = "Adverse effect per 1-SD lower index (log HR or SD, 95% CI)", y = NULL,
     title = "Group-CU calibration preserves clinical & plasma validity",
     subtitle = "Inverse-variance meta-analyses across HABS-HD + ADNI"
   ) +
   th_ad
 
-fig5 <- p5a / (p5b | p5c) + plot_layout(heights = c(0.95, 1.05)) + plot_annotation(tag_levels = "A")
-save_fig(fig5, "Figure_5", 12.6, 9.6)
+p5b_block <- (p5b_km / p5b_risk) + plot_layout(heights = c(1.0, 0.34))
+fig5 <- wrap_elements(full = p5a) / (p5b_block | p5c) + plot_layout(heights = c(0.92, 1.18))
+save_fig(fig5, "Figure_5", 12.8, 10.4)
 
 # ==============================================================================
 # FIGURE 6: Stratification bias (10th-percentile bars) + Risk-Diff & Case-Mix + Dual 5%–25% Sensitivity Curves
